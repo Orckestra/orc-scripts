@@ -3,10 +3,12 @@
 # Publishing: a push whose HEAD commit carries a version tag (created by `npm run tag`, or manually on master)
 # is published to npm with the dist-tag computed by `node src getDist`.
 #
-# Requirements: repository secrets (formerly the ADO variable groups "coveralls orc-scripts" and
-# "npm publish token"):
+# npm publishing uses trusted publishing (OIDC), not a token: the orc-scripts package on npmjs.com has a
+# trusted publisher for this repository and this workflow file (build.yml), so renaming the file breaks it.
+# It needs npm 11.5.1+ / Node 22.14.0+, so only the publish step runs on Node 24; the build stays on Node 18.
+#
+# Requirements: repository secret (formerly the ADO variable group "coveralls orc-scripts"):
 # - COVERALLS_REPO_TOKEN: used by `npm run coveralls`.
-# - NPM_PUBLISH_TOKEN: used by `npm publish`.
 # Pull requests from forks don't get repository secrets, so their coveralls step fails.
 
 name: Build
@@ -28,6 +30,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write # npm trusted publishing (OIDC)
 
 defaults:
   run:
@@ -42,7 +45,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      # registry-url writes an .npmrc that authenticates with NODE_AUTH_TOKEN (used by npm publish).
       - name: Use Node 18.x
         uses: actions/setup-node@v7
         with:
@@ -110,10 +112,21 @@ jobs:
           "value=$canPublish" >> $env:GITHUB_OUTPUT
           exit 0
 
+      # Trusted publishing needs npm 11.5.1+ (Node 24 comes with npm 11). Switching Node here only affects
+      # the steps below, so the build and tests above still run on Node 18.
+      - name: Use Node 24.x for npm publish
+        if: github.event_name != 'pull_request' && steps.can-publish.outputs.value == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+          registry-url: https://registry.npmjs.org/
+
+      # No NODE_AUTH_TOKEN: npm exchanges the workflow's OIDC token for a short-lived publish token.
+      # The package is public and comes from a public repository, so npm adds provenance automatically.
       - name: npm publish
         if: github.event_name != 'pull_request' && steps.can-publish.outputs.value == 'true'
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_PUBLISH_TOKEN }}
         run: |
+          node --version
+          npm --version
           npm publish --tag '${{ steps.npm-tag.outputs.tag }}'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
